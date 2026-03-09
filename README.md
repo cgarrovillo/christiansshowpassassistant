@@ -24,11 +24,13 @@ An AI-powered assistant that lives in Slack (and WhatsApp), built on top of [Ope
 │  + Cron jobs         │  Scheduled PR reviews (9am & 1pm Mon–Fri)
 └────────┬────────────┘
          │
-         ▼
-┌─────────────────────┐
-│  Cursor Agent API    │  Port 11435 (OpenAI-compatible completions)
-│  (model provider)    │  Serves sonnet-4.6 via Cursor IDE
-└─────────────────────┘
+         ├──────────────────────┐
+         ▼                      ▼
+┌─────────────────────┐  ┌─────────────────────┐
+│  Cursor Agent API    │  │  Artifact Server     │  Port 8192+ (HTTP)
+│  (model provider)    │  │  (serve.py)          │  Serves PR review HTML
+│  Port 11435          │  │                      │  from artifacts/
+└─────────────────────┘  └─────────────────────┘
 ```
 
 ### How it works
@@ -128,7 +130,38 @@ The primary user-facing interface.
 | **DM Policy** | Pairing                                    |
 | **Group**     | Allowlist                                  |
 
-### 5. Supporting tools
+### 5. Artifact File Server
+
+A lightweight Python HTTP server that serves static files from the `artifacts/` directory. The PR review skill generates HTML reports and drops them here; the server makes them accessible via `http://localhost:<port>/` so links can be shared in Slack.
+
+| Detail        | Value                                      |
+|---------------|--------------------------------------------|
+| **What**      | Static file server (`server/serve.py`)     |
+| **Bind**      | `127.0.0.1`                                |
+| **Port range**| `8192`–`8202` (auto-selects first free)    |
+| **Serves**    | `artifacts/` directory                     |
+| **Port file** | `artifacts/.port` (written on startup)     |
+| **PID file**  | `artifacts/.pid` (written on startup)      |
+
+**Setup:**
+```bash
+# Start the server (from repo root)
+python3 server/serve.py &
+
+# Or with output redirected to logs
+python3 server/serve.py > server/logs/stdout.log 2> server/logs/stderr.log &
+
+# Check which port it's running on
+cat artifacts/.port
+```
+
+**How it works:**
+1. On startup, scans ports 8192–8202 and binds to the first available one.
+2. Writes the chosen port to `artifacts/.port` and its PID to `artifacts/.pid`.
+3. Serves all files in `artifacts/` over HTTP (e.g. `http://localhost:8192/review-5028.html`).
+4. Cleans up `.port` and `.pid` files on shutdown (SIGTERM/SIGINT).
+
+### 6. Supporting tools
 
 | Tool         | Required | Purpose                              | Install                |
 |--------------|----------|--------------------------------------|------------------------|
@@ -166,6 +199,7 @@ A health check script is included to verify the full stack is operational.
 3. **OpenClaw Gateway** — Is port 18790 listening? Does `openclaw health` report healthy?
 4. **Channel Status** — Are Slack/WhatsApp channels connected?
 5. **Configuration** — Does `openclaw.json` exist with a valid model provider?
+6. **Artifact Server** — Is `serve.py` running? Is the port reachable? Can it serve files?
 
 **Exit codes:**
 - `0` — All checks passed (or passed with warnings)
@@ -180,12 +214,16 @@ When booting the machine or restarting services, follow this order:
 ```
 1. Start Cursor IDE          →  Agent API comes up on :11435
 2. openclaw start            →  Gateway comes up on :18790, connects channels
-3. ./healthcheck.sh          →  Verify everything is green
+3. python3 server/serve.py & →  Artifact server comes up on :8192+
+4. ./healthcheck.sh          →  Verify everything is green
 ```
 
 **To stop:**
 ```bash
 openclaw stop
+
+# Stop the artifact server
+kill "$(cat artifacts/.pid)"
 ```
 
 ---
@@ -200,6 +238,9 @@ openclaw stop
 | `openclaw` command not found     | Not installed or not in PATH        | `brew install openclaw`                  |
 | Health check shows 0 models      | Cursor agent API issue              | Restart Cursor, check its settings       |
 | Cron jobs not firing             | Daemon was restarted / not running  | `openclaw start`, check `cron/jobs.json` |
+| Artifact server not running      | Process died or was never started   | `python3 server/serve.py &`              |
+| Artifact server port unreachable | Port conflict or server crashed     | Check `artifacts/.port`, restart server  |
+| Review links return 404          | HTML file missing from `artifacts/` | Re-run the PR review skill               |
 
 **Useful diagnostic commands:**
 ```bash

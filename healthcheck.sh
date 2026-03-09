@@ -10,6 +10,9 @@ RESET='\033[0m'
 
 AGENT_API_URL="http://0.0.0.0:11435/v1"
 OPENCLAW_GATEWAY_PORT=18790
+REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
+ARTIFACT_PORT_FILE="${REPO_ROOT}/artifacts/.port"
+ARTIFACT_PID_FILE="${REPO_ROOT}/artifacts/.pid"
 
 pass=0
 fail=0
@@ -139,6 +142,45 @@ for p in providers.values():
   fi
 }
 
+# ─── 3. Artifact File Server ──────────────────────────────────────────
+
+check_artifact_server() {
+  section "Artifact File Server"
+
+  if [ ! -f "$ARTIFACT_PID_FILE" ]; then
+    fail "PID file not found at ${ARTIFACT_PID_FILE}"
+    echo -e "     Start the server with: python3 server/serve.py &"
+    return
+  fi
+
+  pid=$(cat "$ARTIFACT_PID_FILE")
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "Artifact server process (PID ${pid}) is not running"
+    echo -e "     Stale PID file. Restart with: python3 server/serve.py &"
+    return
+  fi
+  ok "Artifact server process is running (PID ${pid})"
+
+  if [ ! -f "$ARTIFACT_PORT_FILE" ]; then
+    fail "Port file not found at ${ARTIFACT_PORT_FILE}"
+    return
+  fi
+
+  port=$(cat "$ARTIFACT_PORT_FILE")
+  if ! curl -sf --max-time 3 "http://127.0.0.1:${port}/" >/dev/null 2>&1; then
+    fail "Artifact server is not responding on port ${port}"
+    return
+  fi
+  ok "Artifact server is responding on http://localhost:${port}"
+
+  file_count=$(find "${REPO_ROOT}/artifacts" -maxdepth 1 -name '*.html' 2>/dev/null | wc -l | tr -d ' ')
+  if [ "$file_count" -gt 0 ]; then
+    ok "${file_count} HTML artifact(s) available for serving"
+  else
+    warn "No HTML artifacts found in artifacts/ directory"
+  fi
+}
+
 # ─── Summary ──────────────────────────────────────────────────────────
 
 print_summary() {
@@ -170,4 +212,5 @@ check_openclaw_cli
 check_openclaw_gateway
 check_openclaw_status
 check_openclaw_config
+check_artifact_server
 print_summary
